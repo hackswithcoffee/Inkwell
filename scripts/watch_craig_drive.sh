@@ -5,6 +5,10 @@
 # same directory for install/uninstall instructions.
 set -uo pipefail
 
+# launchd gives jobs a bare PATH (/usr/bin:/bin:/usr/sbin:/sbin), so Homebrew
+# tools the pipeline shells out to (ffmpeg) are not found without this.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
 PROJECT_DIR="/Users/dk/Claude/Inkwell"
 CRAIG_DIR="/Users/dk/Library/CloudStorage/GoogleDrive-drkaristai@gmail.com/My Drive/Craig"
 RECORDINGS_DIR="$PROJECT_DIR/recordings"
@@ -16,6 +20,21 @@ LOCK_DIR="$PROJECT_DIR/.craig_watcher.lock"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
+}
+
+copy_from_drive() {
+    "$PROJECT_DIR/.venv/bin/python" - "$1" "$2" <<'PY'
+import ctypes, os, shutil, sys
+src, dst = sys.argv[1], sys.argv[2]
+# IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES=3, IOPOL_SCOPE_PROCESS=0, ON=2
+ctypes.CDLL(None, use_errno=True).setiopolicy_np(3, 0, 2)
+part = dst + ".part"
+with open(src, "rb") as s, open(part, "wb") as d:
+    shutil.copyfileobj(s, d, 8 * 1024 * 1024)
+if os.path.getsize(part) != os.path.getsize(src) or os.path.getsize(part) == 0:
+    sys.exit("size mismatch after copy")
+os.replace(part, dst)
+PY
 }
 
 # macOS has no `flock`; mkdir is atomic on the local filesystem so it works
@@ -65,8 +84,24 @@ for src in "$CRAIG_DIR"/*.zip; do
         continue
     fi
 
+    # The pipeline exits immediately when Ollama is down. That is not the
+    # recording's fault, so wait for Ollama instead of burning one of the
+    # MAX_ATTEMPTS retries on it.
+    ollama_host=$(sed -n 's/^OLLAMA_HOST=//p' "$PROJECT_DIR/.env" 2>/dev/null | tail -1)
+    ollama_host=${ollama_host:-http://localhost:11434}
+    if ! curl -s -o /dev/null --max-time 5 "$ollama_host/api/tags"; then
+        log "Holding $name: Ollama not reachable at $ollama_host (not counted as an attempt)."
+        continue
+    fi
+
     log "New recording detected: $name ($size2 bytes). Copying to recordings/."
-    if ! cp "$src" "$RECORDINGS_DIR/$name"; then
+    # launchd jobs run with "materialize dataless files" switched off, so a
+    # plain cp/cat of a cloud-only Drive placeholder fails with EDEADLK
+    # ("Resource deadlock avoided") and leaves a zero-byte file behind. Turn
+    # the policy on for the copying process so the read triggers the download,
+    # and copy via a .part file so a failed copy never looks like a recording.
+    if ! copy_from_drive "$src" "$RECORDINGS_DIR/$name"; then
+        rm -f "$RECORDINGS_DIR/$name.part"
         log "ERROR: failed to copy $name"
         continue
     fi
