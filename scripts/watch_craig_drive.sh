@@ -9,7 +9,7 @@ set -uo pipefail
 # tools the pipeline shells out to (ffmpeg) are not found without this.
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-PROJECT_DIR="/Users/dk/Claude/Inkwell"
+PROJECT_DIR="/Users/dk/Workbench/Inkwell"
 CRAIG_DIR="/Users/dk/Library/CloudStorage/GoogleDrive-drkaristai@gmail.com/My Drive/Craig"
 RECORDINGS_DIR="$PROJECT_DIR/recordings"
 STATE_FILE="$PROJECT_DIR/.craig_watcher_state"
